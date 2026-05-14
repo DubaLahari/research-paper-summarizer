@@ -6,7 +6,6 @@ st.set_page_config(page_title="Research Paper Summarizer", page_icon="📄", lay
 
 st.markdown("""
 <style>
-    .main-title { font-size: 2rem; font-weight: 700; color: #1a1a2e; }
     .stButton > button { background: #2563eb; color: white; border: none; border-radius: 8px; font-weight: 600; }
 </style>
 """, unsafe_allow_html=True)
@@ -21,26 +20,19 @@ def init_rag(pdf_file, groq_key):
     from langchain_groq import ChatGroq
     from langchain.prompts import PromptTemplate
 
-    # Save PDF to temp file
     with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp:
         tmp.write(pdf_file.read())
         tmp_path = tmp.name
 
-    # 1. Load PDF
     loader = PyPDFLoader(tmp_path)
     documents = loader.load()
 
-    # 2. Chunk
     splitter = RecursiveCharacterTextSplitter(chunk_size=800, chunk_overlap=100)
     chunks = splitter.split_documents(documents)
 
-    # 3. Embed using free HuggingFace embeddings (no API key needed)
     embeddings = HuggingFaceEmbeddings(model_name="all-MiniLM-L6-v2")
-
-    # 4. Store in FAISS
     vectorstore = FAISS.from_documents(chunks, embeddings)
 
-    # 5. Use Groq LLM (free)
     llm = ChatGroq(
         groq_api_key=groq_key,
         model_name="llama-3.1-8b-instant",
@@ -71,15 +63,27 @@ Answer:"""
     return qa_chain, len(chunks), len(documents)
 
 
+# ── Get Groq key from secrets or sidebar ────────────────────────────────
+# Try to get from Streamlit secrets first (for cloud deployment)
+try:
+    groq_key = st.secrets["GROQ_API_KEY"]
+    key_from_secrets = True
+except:
+    groq_key = None
+    key_from_secrets = False
+
 # ── UI ──────────────────────────────────────────────────────────────────
 
-st.markdown('<div class="main-title">📄 Research Paper Summarizer</div>', unsafe_allow_html=True)
-st.markdown("Upload any research paper PDF and ask questions — powered by **RAG + Groq (Free!)**")
+st.markdown("# 📄 Research Paper Summarizer")
+st.markdown("Upload any research paper PDF and ask questions — powered by **RAG + Groq LLama3**")
 
 with st.sidebar:
     st.header("⚙️ Configuration")
-    groq_key = st.text_input("Groq API Key (FREE)", type="password", placeholder="gsk_...")
-    st.caption("Get free key at console.groq.com/keys")
+    if key_from_secrets:
+        st.success("✅ API Key loaded from secrets!")
+    else:
+        groq_key = st.text_input("Groq API Key (FREE)", type="password", placeholder="gsk_...")
+        st.caption("Get free key at console.groq.com/keys")
     st.divider()
     st.markdown("**How it works:**")
     st.markdown("1. 📥 Upload PDF\n2. 🔪 Chunk into segments\n3. 🔢 Embed with HuggingFace\n4. 🗃️ Store in FAISS\n5. 🤖 Query with Llama3")
@@ -100,22 +104,19 @@ with col1:
     process_btn = st.button("🚀 Process Paper", disabled=not (uploaded_file and groq_key), use_container_width=True)
 
     if process_btn:
-        with st.spinner("Building RAG pipeline... (first time takes 1-2 min to download embedding model)"):
+        with st.spinner("Building RAG pipeline... (first time takes 1-2 min)"):
             try:
                 uploaded_file.seek(0)
                 qa_chain, n_chunks, n_pages = init_rag(uploaded_file, groq_key)
                 st.session_state["qa_chain"] = qa_chain
                 st.session_state["history"] = []
-
                 m1, m2 = st.columns(2)
                 m1.metric("Pages", n_pages)
                 m2.metric("Chunks", n_chunks)
                 st.success("✅ Ready! Ask your questions →")
-
                 with st.spinner("Generating summary..."):
                     result = qa_chain.invoke({"query": "Provide a comprehensive summary: main problem, methodology, key results, and conclusions."})
                     st.session_state["summary"] = result["result"]
-
             except Exception as e:
                 st.error(f"Error: {str(e)}")
 
@@ -125,41 +126,33 @@ with col1:
 
 with col2:
     st.subheader("3. Ask Questions")
-    st.caption("Quick questions:")
 
-    presets = ["What is the main research problem?", "What methodology was used?",
-               "What are the key results?", "What dataset was used?",
-               "What are the limitations?", "What is the future work?"]
+    question = st.text_input("Type your question here:", placeholder="e.g. What are the key results?")
+
+    st.caption("Or click a quick question:")
+    presets = [
+        "What is the main research problem?",
+        "What methodology was used?",
+        "What are the key results?",
+        "What dataset was used?",
+        "What are the limitations?",
+        "What is the future work?"
+    ]
 
     cols = st.columns(2)
     for i, q in enumerate(presets):
         if cols[i % 2].button(q, key=f"p{i}", use_container_width=True):
-            st.session_state["preset_q"] = q
-            st.rerun()
-
-    default_q = st.session_state.get("preset_q", "")
-    question = st.text_input("Your question", value=default_q,
-                              placeholder="e.g. What model was proposed?",
-                              label_visibility="collapsed")
-    if "preset_q" in st.session_state:
-        del st.session_state["preset_q"]
+            question = q
 
     ask_btn = st.button("🔍 Ask", disabled="qa_chain" not in st.session_state, use_container_width=True)
 
-    if ask_btn and question:
+    if (ask_btn or question) and question and "qa_chain" in st.session_state:
         with st.spinner("Searching paper..."):
             try:
                 result = st.session_state["qa_chain"].invoke({"query": question})
-                if "history" not in st.session_state:
-                    st.session_state["history"] = []
-                st.session_state["history"].insert(0, {"q": question, "a": result["result"]})
+                st.markdown(f"**Answer:** {result['result']}")
             except Exception as e:
                 st.error(f"Error: {str(e)}")
 
-    if st.session_state.get("history"):
-        st.subheader("Answers")
-        for item in st.session_state["history"]:
-            with st.expander(f"Q: {item['q'][:60]}", expanded=(st.session_state["history"].index(item) == 0)):
-                st.markdown(f"**Answer:** {item['a']}")
     elif "qa_chain" not in st.session_state:
         st.info("👈 Upload a PDF and process it to start asking questions.")
